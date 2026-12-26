@@ -1,5 +1,18 @@
-const { test, expect } = require("@playwright/test");
+const { test: base, expect } = require("@playwright/test");
 const path = require("path"), fs = require("fs"), os = require("os");
+
+// Run in a normal browser profile, as a real user does. Playwright's default is a private window,
+// and Chrome 153 crashes there when a page reads a remembered folder back (fixed by 159).
+const test = base.extend({
+  context: async ({ playwright, launchOptions, contextOptions, baseURL, viewport, colorScheme, timezoneId, acceptDownloads }, use) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ct-profile-"));
+    const context = await playwright.chromium.launchPersistentContext(dir, { ...launchOptions, ...contextOptions, baseURL, viewport, colorScheme, timezoneId, acceptDownloads });
+    await use(context);
+    await context.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  },
+  page: async ({ context }, use) => { await use(await context.newPage()); },
+});
 
 // The browser's private file system gives REAL directory and file handles, so the app's own
 // read / backup / write code runs unchanged. Only the folder dialog itself is replaced.

@@ -5,7 +5,7 @@ The whole app is one file, `index.html`. Your entries are saved in an Excel file
 
 ## Use it
 
-1. Save `index.html` on a computer and open it in **Chrome** or **Edge**.
+1. Save `index.html` on a computer and open it in **Chrome** or **Edge**, in a normal window (not private/incognito).
 2. Make a new folder (for example `Calories` inside Documents), click **Choose folder** and pick it.
 3. When the browser asks "Save changes to folder?", click **Save changes**. It may ask again on later visits.
 
