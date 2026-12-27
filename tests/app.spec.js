@@ -121,18 +121,81 @@ test("Thai: switches, is remembered, and has every English text", async ({ page 
   expect(await page.evaluate(() => Object.keys(T.en).filter(k => !T.th[k] || (T.en[k].match(/\{\w\}/g) || []).sort().join() !== (T.th[k].match(/\{\w\}/g) || []).sort().join()))).toEqual([]);
 });
 
+/* ---- built-in dishes and macros ---- */
+const pickFirst = async (page, text) => { await page.locator("#food").fill(text); await page.locator("#foodList [role=option]").first().click(); };
+const nums = page => page.evaluate(() => ["kcal", "p", "c", "f"].map(i => document.getElementById(i).value));
+test("typing a dish finds its calories and macros, and saves them", async ({ page }) => {
+  await open(page); await pickFirst(page, "Pad Kra Pao Gai"); expect(await nums(page)).toEqual(["469", "24.2", "59.9", "14.8"]);
+  await expect(page.locator("#pickNote")).toContainText("Thai Department of Health"); await expect(page.locator("#pickNote")).toContainText("270 g");
+  await page.locator("#seg").getByRole("button", { name: "Lunch" }).click(); expect(await nums(page)).toEqual(["469", "24.2", "59.9", "14.8"]);
+  await page.locator("#btnAdd").click(); await expect(page.locator("#eaten")).toHaveText("469"); await expect(page.locator("#macros")).toHaveText("Protein24.2 gCarbs59.9 gFat14.8 g");
+  expect((await rows(page, "Meals"))[0]).toMatchObject({ Calories: 469, "Protein (g)": 24.2, "Carbs (g)": 59.9, "Fat (g)": 14.8 });
+  await page.locator("#food").fill("ผัดกระเพราไก่"); await page.keyboard.press("ArrowDown"); await page.keyboard.press("Enter");
+  await expect(page.locator("#food")).toHaveValue("ข้าวกะเพราไก่"); expect((await nums(page))[0]).toBe("469"); expect(await rows(page, "Meals")).toHaveLength(1);
+});
+test("dish search accepts the ways people spell it", async ({ page }) => {
+  await page.goto("/index.html");
+  const first = await page.evaluate(() => ["ผัดกะเพราไก่", "กระเพราไก่", "ข้าวราดกระเพาไก่", "krapow gai", "pad kaprao kai", "gaprao gai", "phat kaphrao gai", "ส้มตำ", "somtum", "khao man gai", "ข้าวมันไก่", "ผัดไทย", "phad thai", "pad siew", "ต้มยำกุ้ง", "rice", "ข้าว", "laab moo", "มะม่วง"].map(q => findDishes(q)[0]?.th));
+  expect(first).toEqual([...Array(7).fill("ข้าวกะเพราไก่"), "ส้มตำไทย", "ส้มตำไทย", "ข้าวมันไก่", "ข้าวมันไก่", "ผัดไทยกุ้งสด", "ผัดไทยกุ้งสด", "ผัดซีอิ๊วเส้นใหญ่", "ต้มยำกุ้งน้ำใส", "ข้าวสวย", "ข้าวสวย", "ลาบหมู", "มะม่วงสุก"]);
+});
+test("every built-in dish is complete and its calories agree with its macros", async ({ page }) => {
+  await open(page);
+  const bad = await page.evaluate(() => DISHES.filter((d, i, all) => {
+    const sum = 4 * d.p + 4 * d.c + 9 * d.f, off = Math.abs(sum - d.kcal);
+    return ![d.kcal, d.p, d.c, d.f, d.g].every(Number.isFinite) || !d.th || !d.en || !"due".includes(d.src) || !T.en["u_" + d.unit] || off > Math.max(16, d.kcal * .06)
+      || all.findIndex(x => x.th === d.th || x.en === d.en) !== i || exact(d.th).kcal !== d.kcal || findDishes(d.th)[0] !== d;
+  }).map(d => d.th));
+  expect(bad).toEqual([]);
+});
+test("portions scale the numbers and are remembered under their own name", async ({ page }) => {
+  await open(page); await expect(page.locator("#portion")).toBeDisabled(); await pickFirst(page, "khao man gai"); await page.locator("#portion").selectOption("0.5");
+  expect(await nums(page)).toEqual(["310", "5.5", "40.5", "14"]); await page.locator("#btnAdd").click();
+  await expect(page.locator("#usual")).toContainText("Chicken rice (khao man gai) × ½"); await expect(page.locator("#portion")).toHaveValue("1");
+  await pickFirst(page, "ข้าวมันไก่"); expect((await nums(page))[0]).toBe("619");
+});
+test("typed numbers win, and an unknown dish still works", async ({ page }) => {
+  await open(page); await page.locator("#food").fill("My own stew"); await expect(page.locator("#foodList")).toContainText("Not in the built-in list");
+  await page.locator("#kcal").fill("333"); await page.locator("#food").fill("Watermelon (taeng mo)"); expect(await nums(page)).toEqual(["333", "", "", ""]);
+  await page.locator("#food").fill("My own stew"); await page.locator("#p").fill("abc"); await page.locator("#btnAdd").click(); await expect(page.locator("#logErr")).toContainText("protein"); expect(await rows(page, "Meals")).toEqual([]);
+  await page.locator("#p").fill("20"); await page.locator("#btnAdd").click(); await expect(page.locator("#eaten")).toHaveText("333");
+  expect((await rows(page, "Meals"))[0]).toMatchObject({ Food: "My own stew", "Protein (g)": 20 }); expect((await rows(page, "Meals"))[0]["Fat (g)"]).toBeUndefined();
+  await expect(page.locator("#macros")).toHaveText("Protein20 gCarbs–Fat–"); await expect(page.locator("#macroNote")).toContainText(": 1");
+  await page.locator("#food").fill("my own"); await expect(page.locator("#foodList")).toContainText("Your food");
+});
+test("macros follow quick add, pin, copy from yesterday and edit; clearing one is not zero", async ({ page }) => {
+  await open(page); await page.locator("#prev").click(); await page.locator("#seg").getByRole("button", { name: "Lunch" }).click(); await pickFirst(page, "som tam thai"); await page.locator("#btnAdd").click(); await expect(page.locator("#eaten")).toHaveText("150");
+  await page.locator("#today").click(); await page.getByRole("button", { name: "Same as the day before" }).click(); await expect(page.locator("#eaten")).toHaveText("150");
+  await page.getByRole("button", { name: /^Keep at top/ }).click(); await expect(page.getByRole("button", { name: /^Stop keeping/ })).toBeVisible(); await page.locator("#usual .add").click(); await expect(page.locator("#eaten")).toHaveText("300");
+  expect((await rows(page, "Meals")).map(r => r["Carbs (g)"])).toEqual([22, 22, 22]); expect((await rows(page, "Foods"))[0]["Carbs (g)"]).toBe(22);
+  await page.locator("[data-meal=Lunch]").getByRole("button", { name: /^Edit/ }).first().click(); await page.locator("dialog").getByLabel("Carbs (g)").fill(""); await page.locator("dialog .primary").click();
+  await expect(page.locator("#macros")).toContainText("Carbs22 g"); await expect(page.locator("#macroNote")).toContainText(": 1"); expect((await rows(page, "Meals"))[1]["Carbs (g)"]).toBeUndefined();
+});
+test("a file from the first version keeps every row and gains the macro columns", async ({ page }) => {
+  await open(page);
+  await outside(page, `const d="${await page.evaluate(() => todayISO())}";wb.Sheets.Meals=XLSX.utils.aoa_to_sheet([["ID","Date","Meal","Food","Calories","Added","Note"],["a",d,"Lunch","Old rice",200,"","mine"],["b",d,"Dinner","Old soup",90,"",""]]);wb.Sheets.Foods=XLSX.utils.aoa_to_sheet([["Food","Calories","Pinned","Hidden"],["Old latte",150,"Yes","No"]]);`);
+  await page.reload(); await expect(page.locator("#eaten")).toHaveText("290"); await expect(page.locator("#notice")).toBeHidden(); await pickFirst(page, "banana"); await page.locator("#btnAdd").click(); await expect(page.locator("#food")).toHaveValue("");
+  const r = await rows(page, "Meals"); expect(r).toHaveLength(3); expect(r[0]).toMatchObject({ ID: "a", Food: "Old rice", Calories: 200, Note: "mine" }); expect(r[0]["Protein (g)"]).toBeUndefined(); expect(r[2]["Protein (g)"]).toBeGreaterThan(0);
+  expect((await rows(page, "Foods"))[0]).toMatchObject({ Food: "Old latte", Calories: 150, Pinned: "Yes" }); await expect(page.locator("#usual")).toContainText("Old latte");
+});
+test("a macro the app cannot read keeps its row counted and stays in the file", async ({ page }) => {
+  await open(page); await log(page, "Rice", 200, "Lunch"); await outside(page, `wb.Sheets.Meals.G2={t:"s",v:"about 5"};`);
+  await page.reload(); await expect(page.locator("#eaten")).toHaveText("200"); await expect(page.locator("#notice")).toBeHidden();
+  await page.getByRole("button", { name: "Edit: Rice" }).first().click(); await page.locator("dialog input").nth(1).fill("250"); await page.locator("dialog .primary").click();
+  await expect(page.locator("#eaten")).toHaveText("250"); expect((await rows(page, "Meals"))[0]["Protein (g)"]).toBe("about 5");
+});
+
 /* ---- data safety ---- */
 test("hand edits in Excel survive a save: extra column, sheet, formula, dates, unreadable row", async ({ page }) => {
   await open(page); await log(page, "Rice", 200, "Lunch");
   const today = await page.evaluate(() => todayISO()), [y, m, d] = today.split("-");
-  await outside(page, `const ws=wb.Sheets.Meals;XLSX.utils.sheet_add_aoa(ws,[["Note"],["tasty"]],{origin:"G1"});
-    XLSX.utils.sheet_add_aoa(ws,[["","${d}/${m}/${+y + 543}","lunch","Thai year",100,"","n"],["","someday","Lunch","Mystery",50]],{origin:-1});
-    ws.H2={t:"n",v:400,f:"E2*2"};ws["!ref"]="A1:H4";XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([["mine"]]),"Private");`);
+  await outside(page, `const ws=wb.Sheets.Meals;XLSX.utils.sheet_add_aoa(ws,[["Note"],["tasty"]],{origin:"J1"});
+    XLSX.utils.sheet_add_aoa(ws,[["","${d}/${m}/${+y + 543}","lunch","Thai year",100,"","","","","n"],["","someday","Lunch","Mystery",50]],{origin:-1});
+    ws.K2={t:"n",v:400,f:"E2*2"};ws["!ref"]="A1:K4";XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([["mine"]]),"Private");`);
   await log(page, "Soup", 90, "Dinner");
   await expect(page.locator("#eaten")).toHaveText("390"); await expect(page.locator("#notice")).toContainText("not counted: 1");
   const r = await rows(page, "Meals"); expect(r).toHaveLength(4); expect(r[0].Note).toBe("tasty"); expect(r[2].Food).toBe("Mystery"); expect(r[3].Food).toBe("Soup");
   expect(await rows(page, "Private")).not.toBeNull();
-  expect(await page.evaluate(async () => { const x = await store.read(); return XLSX.read(x.bytes).Sheets.Meals.H2.f; })).toBe("E2*2");
+  expect(await page.evaluate(async () => { const x = await store.read(); return XLSX.read(x.bytes).Sheets.Meals.K2.f; })).toBe("E2*2");
   await page.getByRole("button", { name: "Delete: Thai year" }).click(); await expect(page.locator("#eaten")).toHaveText("290"); expect(await rows(page, "Meals")).toHaveLength(3);
 });
 test("a stale second tab does not wipe entries made in the first", async ({ page, context }) => {
